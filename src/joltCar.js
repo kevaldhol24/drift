@@ -10,12 +10,12 @@ export const JOLT_TUNING = {
   mass: 1150, a: 1.22, b: 1.28, track: 1.56, cgHeight: 0.52, inertiaScale: 1.0,
   wheelRadius: 0.36, wheelWidth: 0.24,
   suspMin: 0.06, suspMax: 0.34, suspFreq: 1.9, suspDamping: 0.55,
-  engineTorque: 380, maxRPM: 7200, diffRatio: 3.7, lsd: 1.25, lonGrip: 1.6, rearDrop: 0.2, clutch: 40, gears: [3.1, 2.05, 1.5, 1.17, 0.95],
+  engineTorque: 380, maxRPM: 7200, diffRatio: 3.7, lsd: 1.25, lonGrip: 1.6, rearDrop: 0.05, clutch: 40, gears: [3.1, 2.05, 1.5, 1.17, 0.95],
   brakeTorque: 2400, handbrakeTorque: 3600, handbrakeGrip: 0.5,
   muFront: 1.05, muRear: 1.0, maxSteer: 0.62,
   steerLow: 0.6, steerHigh: 0.16, steerMargin: 1.25, steerRate: 5.5,
-  counterSteer: 0.62, maxDriftAngle: 1.0, driftBoost: 2600, spinGuard: 11,
-  powerOversteer: 0.62, drag: 0.95, aero: 0.42, rolling: 160,
+  counterSteer: 0.62, maxDriftAngle: 0.7, driftBoost: 2600, spinGuard: 16,
+  powerOversteer: 0.55, powerGate: 0.1, brakeTurnGrip: 0.5, brakeKick: 3000, recover: 6, drag: 0.95, aero: 0.42, rolling: 160,
 };
 
 // map the classic per-car tuning (car.js names) onto the Jolt car
@@ -189,9 +189,13 @@ export class JoltCar {
       const g = this.surf.grip;
       let lat = latF * g, lon = lonF * g;
       if (i >= 2) {
+        // wheel spin eats side grip, but mostly once the car is already sliding: throttle holds a drift
+        // instead of starting one in every normal corner
         const usage = clamp(Math.abs(lonSlip) / 0.18, 0, 1) * Math.min(1, this.input.throttle * 1.5);
-        lat *= 1 - t.powerOversteer * usage * usage * smoothstep(3, 10, this.speed);
+        const gate = t.powerGate + (1 - t.powerGate) * smoothstep(0.08, 0.3, Math.abs(this.beta));
+        lat *= 1 - t.powerOversteer * gate * usage * usage * smoothstep(3, 10, this.speed);
         if (this.input.handbrake) lat *= t.handbrakeGrip;
+        else if (this.input.brake > 0 && this.fwdSpeed > 5) lat *= t.brakeTurnGrip; // brake + turn loosens the rear
       }
       res.mLongitudinalImpulse = lon * suspImp;
       res.mLateralImpulse = lat * suspImp;
@@ -269,17 +273,31 @@ export class JoltCar {
     }
     tmp.v.Set(Fx, 0, Fz);
     bodies.AddForce(this.id, tmp.v, J.EActivation_Activate);
+    // brake + turn at speed kicks the tail out (arcade brake drift)
+    if (input.brake > 0 && u > 8 && !input.handbrake && Math.abs(input.steer) > 0.2) {
+      tmp.v.Set(0, t.brakeKick * input.steer * input.brake * smoothstep(8, 16, u), 0);
+      bodies.AddTorque(this.id, tmp.v, J.EActivation_Activate);
+    }
 
     const pvx = this.vx, pvz = this.vz;
     joltIface.Step(dt, 1);
     this._read();
 
     // spin guard: past the max drift angle, damp yaw that would rotate further
-    if (beta * this.r < 0 && Math.abs(beta) > t.maxDriftAngle * 0.7) {
+    let r = this.r;
+    if (beta * r < 0 && Math.abs(beta) > t.maxDriftAngle * 0.7) {
       const k = t.spinGuard * (input.handbrake ? 0.35 : 1) * (Math.abs(beta) - t.maxDriftAngle * 0.7);
+      r *= Math.exp(-k * dt);
+    }
+    // off the throttle (and no handbrake) the car straightens itself: drifts end when you lift
+    // same when you stop steering into the turn, so holding the gas alone (keyboard) doesn't drift forever
+    const into = -Math.sign(beta) * input.steer;
+    const lift = input.handbrake ? 0 : Math.max(1 - Math.min(1, input.throttle * 1.6), 1 - smoothstep(0.05, 0.4, into));
+    if (lift > 0 && Math.abs(beta) > 0.03) r += t.recover * lift * beta * dt;
+    if (r !== this.r) {
       const w = this.body.GetAngularVelocity();
-      this.r *= Math.exp(-k * dt);
-      tmp.v2.Set(w.GetX(), this.r, w.GetZ());
+      this.r = r;
+      tmp.v2.Set(w.GetX(), r, w.GetZ());
       bodies.SetAngularVelocity(this.id, tmp.v2);
     }
 
