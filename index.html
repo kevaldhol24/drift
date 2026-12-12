@@ -81,6 +81,12 @@
   </div>
   <div id="loading">Building island…</div>
 
+  <script>
+    // surface load errors (e.g. no WebGL) instead of a stuck loading screen
+    function showErr(m){var l=document.getElementById('loading');if(l){l.textContent='Could not start: '+m;l.style.color='#ff8a7a';}}
+    addEventListener('error',function(e){showErr(e.message||'script error');});
+    addEventListener('unhandledrejection',function(e){showErr(String(e.reason&&e.reason.message||e.reason));});
+  </script>
   <script type="module" src="src/main.js"></script>
 </body>
 </html>
