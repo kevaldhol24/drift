@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Track, Terrain, buildRoad, HALF_WIDTH as HW } from './track.js';
 import { CarPhysics } from './car.js';
+import { initJolt, addColliders, JoltCar } from './joltCar.js';
 import { CARS, loadCar } from './carModel.js';
 import { Input } from './input.js';
 import { Dust, SkidMarks } from './fx.js';
@@ -12,6 +13,9 @@ const $ = (s) => document.querySelector(s);
 const mobile = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
 document.body.classList.toggle('touch', mobile);
 const params = new URLSearchParams(location.search);
+// ?physics=jolt switches to the Jolt Physics vehicle (real suspension, drivetrain, 3D terrain contact)
+let JOLT = params.get('physics') === 'jolt';
+document.body.classList.toggle('jolt', JOLT);
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: !mobile, powerPreference: 'high-performance' });
@@ -79,6 +83,8 @@ const audio = new CarAudio();
 // ---------- car ----------
 let carIndex = clamp(parseInt(localStorage.getItem('drift.car') || '0', 10) || 0, 0, CARS.length - 1);
 let car = new CarPhysics(CARS[carIndex].tune);
+let joltReady = null;
+const makeCar = (def) => (JOLT ? new JoltCar(def.tune, terrain) : new CarPhysics(def.tune));
 const carRoot = new THREE.Group(); scene.add(carRoot);
 const carBody = new THREE.Group(); carRoot.add(carBody);
 let carModel = null;
@@ -93,8 +99,15 @@ async function setCar(i) {
   if (carIndex !== i) return;
   if (carModel) carBody.remove(carModel);
   carModel = model; carBody.add(model);
-  const keep = { x: car.x, z: car.z, h: car.h, vx: car.vx, vz: car.vz, r: car.r };
-  car = new CarPhysics(def.tune); Object.assign(car, keep);
+  if (JOLT) {
+    await joltReady;
+    const { x, z, h } = car;
+    if (car.dispose) car.dispose();
+    car = makeCar(def); car.reset(x, z, h);
+  } else {
+    const keep = { x: car.x, z: car.z, h: car.h, vx: car.vx, vz: car.vz, r: car.r };
+    car = makeCar(def); Object.assign(car, keep);
+  }
   if (params.has('debug')) $('#debug').textContent = `car=${def.id} src=${model.userData.source} wheels=${model.userData.wheels.length} names=${(model.userData.wheelNames || []).slice(0, 8).join(',')}`;
 }
 
@@ -163,6 +176,16 @@ CARS.forEach((c, i) => {
   picker.appendChild(b);
 });
 
+{
+  const a = document.createElement('a'); a.id = 'physics-toggle';
+  const p = new URLSearchParams(location.search);
+  if (JOLT) p.delete('physics'); else p.set('physics', 'jolt');
+  a.href = location.pathname + (p.toString() ? '?' + p : '');
+  a.textContent = JOLT ? 'Physics: Jolt (beta) · switch to classic' : 'Physics: classic · try Jolt (beta)';
+  a.addEventListener('click', (e) => e.stopPropagation());
+  picker.after(a);
+}
+
 let startReady = false;
 function startGame() {
   audio.start();
@@ -219,6 +242,10 @@ const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= 2 * Math.PI;
 // ---------- collisions ----------
 const near = [];
 function collide() {
+  if (JOLT) {
+    if (car.impact > 3) { state.shake = Math.min(0.5, car.impact * 0.03); audio.thump(car.impact / 12); bankDrift(false); }
+    return;
+  }
   const sh = Math.sin(car.h), ch = Math.cos(car.h);
   let hit = 0;
   for (const off of [-1.45, 0, 1.45]) {
@@ -247,7 +274,27 @@ function collide() {
 // ---------- visuals per frame ----------
 const q = {};
 let carY = 0, pitch = 0, roll = 0, pitchV = 0, rollV = 0, wheelRot = 0;
+const _q = new THREE.Quaternion(), _off = new THREE.Vector3();
+function updateCarVisualJolt(dt) {
+  // the physics body carries real pitch, roll and suspension: place the model at the body, ground offset below it
+  _q.set(car.quat.x, car.quat.y, car.quat.z, car.quat.w);
+  _off.set(0, -car.rideH, 0).applyQuaternion(_q);
+  carRoot.position.set(car.x + _off.x, car.y + _off.y, car.z + _off.z);
+  carRoot.quaternion.copy(_q);
+  carBody.rotation.set(0, 0, 0); carBody.position.y = 0;
+  carY = carRoot.position.y;
+  if (carModel) {
+    for (const w of carModel.userData.wheels) {
+      const i = (w.front ? 0 : 2) + (w.x >= 0 ? 0 : 1), jw = car.wheels[i];
+      if (w.baseY === undefined) w.baseY = w.pivot.position.y;
+      w.pivot.position.y = w.baseY + (car.restLen - jw.susp);
+      if (w.front) w.pivot.rotation.y = jw.steer;
+      w.spin.rotation.x += jw.spin * dt * (0.36 / w.radius);
+    }
+  }
+}
 function updateCarVisual(dt, onRoad) {
+  if (JOLT && car.quat) return updateCarVisualJolt(dt);
   const sh = Math.sin(car.h), ch = Math.cos(car.h);
   const hF = terrain.heightAt(car.x + sh * 1.3, car.z + ch * 1.3), hB = terrain.heightAt(car.x - sh * 1.3, car.z - ch * 1.3);
   const hL = terrain.heightAt(car.x + ch * 0.8, car.z - sh * 0.8), hR = terrain.heightAt(car.x - ch * 0.8, car.z + sh * 0.8);
@@ -317,6 +364,7 @@ function updateHud() {
 
 // ---------- main loop ----------
 const FIXED = 1 / 120;
+const debugOn = params.has('debug');
 let acc = 0, last = performance.now(), fpsAcc = 0, fpsN = 0;
 const surf = { grip: 1, rolling: 1 };
 function frame(now) {
@@ -338,6 +386,12 @@ function frame(now) {
 
   // sea / way off track -> reset
   if (terrain.heightAt(car.x, car.z) < -0.9) { flash('SPLASH!', 'bad'); resetCar(); }
+  // Jolt car can roll over: put it back on its wheels after a moment upside down
+  if (JOLT && car.quat) {
+    const upY = 1 - 2 * (car.quat.x * car.quat.x + car.quat.z * car.quat.z);
+    state.flipTime = upY < 0.3 ? (state.flipTime || 0) + dt : 0;
+    if (state.flipTime > 1.5) { state.flipTime = 0; resetCar(); }
+  }
 
   // lap progress
   const di = q.i - state.lastIdx;
@@ -384,6 +438,7 @@ function frame(now) {
 
   if (flashTimer > 0) { flashTimer -= dt; if (flashTimer <= 0) $('#flash').className = ''; }
   updateHud();
+  if (debugOn && JOLT && car.rpm !== undefined) $('#debug').textContent = `jolt rpm=${Math.round(car.rpm)} gear=${car.gear} beta=${Math.round(car.beta * 57.3)}° slip=${car.wheels.map((w) => w.latSlip.toFixed(2)).join(',')}`;
   renderer.render(scene, camera);
 }
 
@@ -398,7 +453,16 @@ state.lastIdx = 0;
 camDir = car.h;
 camPos.set(car.x - Math.sin(car.h) * 9, 4, car.z - Math.cos(car.h) * 9);
 camLook.set(car.x, 1, car.z);
-Promise.all([setCar(carIndex), sceryOrNull()]).finally(() => {
+if (JOLT) {
+  joltReady = initJolt(terrain).then(() => {
+    car = makeCar(CARS[carIndex]); resetCar(0);
+    sceneryReady.then(() => addColliders(scenery.colliders, (x, z) => terrain.heightAt(x, z))).catch(() => null);
+  }).catch((e) => {
+    console.error('Jolt failed to load, using classic physics', e);
+    JOLT = false; document.body.classList.remove('jolt');
+  });
+}
+Promise.all([setCar(carIndex), sceryOrNull(), joltReady]).finally(() => {
   startReady = true;
   $('#play').disabled = false; $('#play').textContent = 'Drive';
   $('#loading').classList.add('hidden');
