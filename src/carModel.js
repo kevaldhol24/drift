@@ -3,10 +3,10 @@ import { GLTFLoader } from '../lib/addons.min.js';
 
 // Polyfork free models (CC BY 4.0 mesh files) loaded from the Polyfork CDN.
 export const CARS = [
-  { id: 'wedge-coupe-80s-9f8b5e', name: "Wedge Coupe '80s", length: 4.4, color: '#e0482f', tune: {} },
-  { id: 'hatchback-80s-e95554', name: "Hatchback '80s", length: 3.9, color: '#f2c230', tune: { enginePower: 88000, inertia: 1550, a: 1.15, b: 1.2 } },
-  { id: 'muscle-car-60s-524d46', name: "Muscle Car '60s", length: 4.8, color: '#2f6fe0', tune: { enginePower: 118000, maxDrive: 7800, inertia: 1950, powerOversteer: 0.72 } },
-  { id: 'scout-jeep-c02efe', name: 'Scout Jeep', length: 4.0, color: '#5c8a3a', tune: { muFront: 1.04, muRear: 1.1, enginePower: 85000, cgHeight: 0.7, powerOversteer: 0.5 } },
+  { id: 'wedge-coupe-80s-9f8b5e', name: "Wedge Coupe '80s", length: 4.4, color: '#e0482f', tune: { stats: { power: 5, grip: 5, drift: 6, handling: 5 } } },
+  { id: 'hatchback-80s-e95554', name: "Hatchback '80s", length: 3.9, color: '#f2c230', tune: { enginePower: 88000, inertia: 1550, a: 1.15, b: 1.2, stats: { power: 4, grip: 6, drift: 4, handling: 7 } } },
+  { id: 'muscle-car-60s-524d46', name: "Muscle Car '60s", length: 4.8, color: '#2f6fe0', tune: { enginePower: 118000, maxDrive: 7800, inertia: 1950, powerOversteer: 0.72, stats: { power: 7, grip: 4, drift: 7, handling: 4 } } },
+  { id: 'scout-jeep-c02efe', name: 'Scout Jeep', length: 4.0, color: '#5c8a3a', tune: { muFront: 1.04, muRear: 1.1, enginePower: 85000, cgHeight: 0.7, powerOversteer: 0.5, stats: { power: 4, grip: 7, drift: 3, handling: 5 } } },
 ];
 const CDN = 'https://polyfork.dev/cdn/';
 

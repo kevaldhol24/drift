@@ -56,8 +56,11 @@ h1 { margin: 0; font-size: 64px; letter-spacing: .18em; font-weight: 900; font-s
 #cars { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
 .car-btn { padding: 10px 8px; border-radius: 12px; border: 2px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); font-weight: 700; font-size: 14px; }
 .car-btn.sel { border-color: #ffd84a; background: rgba(255,216,74,.15); }
-#physics-toggle { display: block; margin: 0 0 14px; font-size: 13px; color: #ffd84a; text-decoration: none; opacity: .9; }
-#physics-toggle:hover { text-decoration: underline; }
+.menu-link { display: block; margin: 0 0 6px; font-size: 13px; color: #ffd84a; text-decoration: none; opacity: .9; }
+.menu-link:hover { text-decoration: underline; }
+#world-toggle { margin-bottom: 14px; }
+#car-stats { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; align-items: center; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .85; margin: 0 0 10px; }
+#car-stats i { height: 5px; border-radius: 3px; background: linear-gradient(90deg, #ffd84a var(--v), rgba(255,255,255,.15) var(--v)); }
 #play { width: 100%; padding: 14px; border-radius: 14px; border: 0; font-size: 20px; font-weight: 900; letter-spacing: .1em; background: linear-gradient(90deg, #ffb52a, #ff6a2a); color: #1a1208; }
 #play:disabled { opacity: .6; }
 .controls { margin-top: 16px; font-size: 14px; line-height: 1.9; opacity: .9; }

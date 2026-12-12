@@ -8,13 +8,16 @@ import { Dust, SkidMarks } from './fx.js';
 import { CarAudio } from './audio.js';
 import { Scenery } from './scenery.js';
 import { clamp, lerp, smoothstep } from './noise.js';
+import { FlatGround, buildMarkers } from './plain.js';
 
 const $ = (s) => document.querySelector(s);
 const mobile = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
 document.body.classList.toggle('touch', mobile);
 const params = new URLSearchParams(location.search);
 // ?physics=jolt switches to the Jolt Physics vehicle (real suspension, drivetrain, 3D terrain contact)
-let JOLT = params.get('physics') === 'jolt';
+// ?world=plain swaps the island for a flat test ground (Jolt physics unless ?physics=classic)
+const PLAIN = params.get('world') === 'plain';
+let JOLT = params.get('physics') === 'jolt' || (PLAIN && params.get('physics') !== 'classic');
 document.body.classList.toggle('jolt', JOLT);
 
 // ---------- renderer / scene ----------
@@ -62,17 +65,21 @@ scene.add(sun, sun.target);
 
 // ---------- world ----------
 const track = new Track();
-const terrain = new Terrain(track);
+const terrain = PLAIN ? new FlatGround() : new Terrain(track);
 scene.add(terrain.buildMesh());
-const { road, startLine } = buildRoad(track);
-scene.add(road, startLine);
-{
+if (PLAIN) scene.add(buildMarkers());
+else {
+  const { road, startLine } = buildRoad(track);
+  scene.add(road, startLine);
+}
+if (!PLAIN) {
   const water = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ color: '#2aa6c4', transparent: true, opacity: 0.88 }));
   water.rotation.x = -Math.PI / 2; water.position.set(track.center.x, -1.1, track.center.y);
   scene.add(water);
 }
-const scenery = new Scenery(scene, track, terrain, { mobile, shadows: !mobile });
-const sceneryReady = scenery.build();
+const scenery = PLAIN ? { colliders: [], query: (x, z, out = []) => { out.length = 0; return out; }, update() {} }
+  : new Scenery(scene, track, terrain, { mobile, shadows: !mobile });
+const sceneryReady = PLAIN ? Promise.resolve() : scenery.build();
 
 const dust = new Dust(scene, mobile ? 260 : 420);
 const skids = new SkidMarks(scene, mobile ? 600 : 1000);
@@ -94,6 +101,8 @@ blob.rotation.x = -Math.PI / 2; blob.position.y = 0.04; carRoot.add(blob);
 async function setCar(i) {
   carIndex = i; localStorage.setItem('drift.car', String(i));
   document.querySelectorAll('.car-btn').forEach((b, k) => b.classList.toggle('sel', k === i));
+  const st = CARS[i].tune.stats;
+  if (st && $('#car-stats')) $('#car-stats').innerHTML = Object.entries(st).map(([k, v]) => `<span>${k}</span><i style="--v:${v * 10}%"></i>`).join('');
   const def = CARS[i];
   const model = await loadCar(def);
   if (carIndex !== i) return;
@@ -112,6 +121,10 @@ async function setCar(i) {
 }
 
 function resetCar(atIndex) {
+  if (PLAIN) {
+    if (atIndex === 0) car.reset(0, 0, 0); else car.reset(car.x, car.z, car.h);
+    skids.break(); bankDrift(false); return;
+  }
   const q = track.nearest(car.x, car.z);
   const i = atIndex ?? q.i;
   car.reset(track.px[i], track.pz[i], track.heading(i));
@@ -175,15 +188,24 @@ CARS.forEach((c, i) => {
   b.addEventListener('click', (e) => { e.stopPropagation(); setCar(i); });
   picker.appendChild(b);
 });
+{ const d = document.createElement('div'); d.id = 'car-stats'; picker.after(d); }
 
 {
   const a = document.createElement('a'); a.id = 'physics-toggle';
   const p = new URLSearchParams(location.search);
-  if (JOLT) p.delete('physics'); else p.set('physics', 'jolt');
+  if (JOLT) { if (PLAIN) p.set('physics', 'classic'); else p.delete('physics'); }
+  else if (PLAIN) p.delete('physics'); else p.set('physics', 'jolt');
   a.href = location.pathname + (p.toString() ? '?' + p : '');
   a.textContent = JOLT ? 'Physics: Jolt (beta) · switch to classic' : 'Physics: classic · try Jolt (beta)';
   a.addEventListener('click', (e) => e.stopPropagation());
-  picker.after(a);
+  const w = document.createElement('a'); w.id = 'world-toggle'; w.className = 'menu-link';
+  const pw = new URLSearchParams(location.search);
+  if (PLAIN) pw.delete('world'); else { pw.set('world', 'plain'); pw.delete('physics'); }
+  w.href = location.pathname + (pw.toString() ? '?' + pw : '');
+  w.textContent = PLAIN ? 'World: flat test ground · back to the island' : 'World: island · try the flat test ground';
+  w.addEventListener('click', (e) => e.stopPropagation());
+  a.className = 'menu-link';
+  picker.after(a, w);
 }
 
 let startReady = false;
@@ -350,7 +372,7 @@ const fmt = (t) => { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:
 function updateHud() {
   $('#speed').textContent = Math.round(car.speed * 3.6);
   $('#total').textContent = state.total.toLocaleString();
-  $('#lap').textContent = state.started ? `LAP ${state.lap}` : 'LAP -';
+  $('#lap').textContent = PLAIN ? 'TEST GROUND' : state.started ? `LAP ${state.lap}` : 'LAP -';
   $('#time').textContent = state.started ? fmt(state.time - state.lapStart) : '0:00.00';
   $('#best').textContent = state.best ? fmt(state.best) : '--';
   const d = $('#drift');
@@ -378,7 +400,7 @@ function frame(now) {
   const inp = input.update(dt);
   const ctrl = state.started ? inp : { steer: 0, throttle: 0, brake: 0, handbrake: 0 };
   track.nearest(car.x, car.z, q);
-  const onRoad = q.d < HW + 0.6;
+  const onRoad = PLAIN || q.d < HW + 0.6;
   surf.grip = onRoad ? 1 : lerp(0.82, 0.7, smoothstep(HW, HW + 6, q.d));
   surf.rolling = onRoad ? 1 : 6;
   acc += dt;
@@ -394,6 +416,7 @@ function frame(now) {
   }
 
   // lap progress
+  if (!PLAIN) {
   const di = q.i - state.lastIdx;
   if (Math.abs(di) < track.n / 2) state.progress += di;
   else state.progress += di > 0 ? di - track.n : di + track.n; // wrapped
@@ -409,6 +432,7 @@ function frame(now) {
       state.lap++; state.lapStart = state.time; state.lapValid = true;
     }
   } else if (state.progress < -40) state.progress = -40;
+  }
 
   // drift scoring
   const drifting = state.started && car.fwdSpeed > 6 && Math.abs(car.beta) > 0.2;

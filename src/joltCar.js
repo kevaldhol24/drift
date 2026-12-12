@@ -3,6 +3,7 @@
 // Exposes the same fields as CarPhysics in car.js, so the HUD, scoring, audio and fx work unchanged.
 // World plane is X/Z, heading h: forward = (sin h, cos h), left = (cos h, -sin h), +yaw = turning left.
 import { clamp, lerp, smoothstep } from './noise.js';
+import { statsToJolt } from './carStats.js';
 
 const LAYER_STATIC = 0, LAYER_MOVING = 1;
 
@@ -14,8 +15,8 @@ export const JOLT_TUNING = {
   brakeTorque: 2400, handbrakeTorque: 3600, handbrakeGrip: 0.5,
   muFront: 1.05, muRear: 1.0, maxSteer: 0.62,
   steerLow: 0.6, steerHigh: 0.16, steerMargin: 1.25, steerRate: 5.5,
-  counterSteer: 0.62, maxDriftAngle: 0.7, driftBoost: 2600, spinGuard: 16,
-  powerOversteer: 0.55, powerGate: 0.1, brakeTurnGrip: 0.5, brakeKick: 3000, recover: 6, drag: 0.95, aero: 0.42, rolling: 160,
+  counterSteer: 0.3, maxDriftAngle: 0.75, driftBoost: 2600, spinGuard: 16,
+  powerOversteer: 0.55, powerGate: 0.1, brakeTurnGrip: 0.5, brakeKick: 3000, handbrakeKick: 4500, recover: 6, driftTurn: 1.1, driftScrub: 0.12, driftMinAngle: 0.25, driftAngleGain: 5, driftYawResp: 8, drag: 0.95, aero: 0.42, rolling: 160,
 };
 
 // map the classic per-car tuning (car.js names) onto the Jolt car
@@ -95,7 +96,7 @@ export function addColliders(list, heightAt) {
 
 export class JoltCar {
   constructor(tuning = {}, terrain) {
-    this.t = { ...JOLT_TUNING, ...fromClassic(tuning), ...(tuning.jolt || {}) };
+    this.t = { ...JOLT_TUNING, ...fromClassic(tuning), ...statsToJolt(tuning.stats), ...(tuning.jolt || {}) };
     this.terrain = terrain;
     this.x = 0; this.y = 0; this.z = 0; this.h = 0; this.vx = 0; this.vz = 0; this.r = 0;
     this.steer = 0; this.ax = 0; this.ay = 0; this.beta = 0; this.speed = 0; this.fwdSpeed = 0; this.latSpeed = 0;
@@ -278,6 +279,11 @@ export class JoltCar {
       tmp.v.Set(0, t.brakeKick * input.steer * input.brake * smoothstep(8, 16, u), 0);
       bodies.AddTorque(this.id, tmp.v, J.EActivation_Activate);
     }
+    // handbrake + steer swings the tail out
+    if (input.handbrake && u > 6 && Math.abs(input.steer) > 0.2 && Math.abs(beta) < t.maxDriftAngle) {
+      tmp.v.Set(0, t.handbrakeKick * input.steer * smoothstep(6, 14, u), 0);
+      bodies.AddTorque(this.id, tmp.v, J.EActivation_Activate);
+    }
 
     const pvx = this.vx, pvz = this.vz;
     joltIface.Step(dt, 1);
@@ -299,6 +305,41 @@ export class JoltCar {
       this.r = r;
       tmp.v2.Set(w.GetX(), r, w.GetZ());
       bodies.SetAngularVelocity(this.id, tmp.v2);
+    }
+
+    // ---- arcade drift layer ----
+    // While sliding, (1) bend the direction of travel toward where the nose points, keeping most of the
+    // speed, so a drift carries the car around the corner; (2) steer the drift angle: steering into the
+    // turn holds a big angle, centring the wheel shrinks it, counter-steering or lifting ends the drift.
+    if (t.driftTurn > 0 && u > 4 && !this.airborne) {
+      const sh2 = Math.sin(this.h), ch2 = Math.cos(this.h);
+      const vb = Math.atan2(this.vx * ch2 - this.vz * sh2, this.vx * sh2 + this.vz * ch2); // live slip angle
+      const k = smoothstep(0.06, 0.25, Math.abs(vb)) * surf.grip;
+      if (k > 0) {
+        const turn = -Math.sign(vb);                  // +1 = drifting through a left turn
+        const into = turn * input.steer;              // -1..1, >0 = steering into the turn
+        const gas = input.throttle;
+        // travel direction follows the nose
+        const rate = t.driftTurn * k * (0.45 + 0.55 * gas);
+        const a = turn * Math.min(Math.abs(vb), rate * dt);
+        const ca = Math.cos(a), sa = Math.sin(a), keep = 1 - t.driftScrub * k * dt;
+        const nvx = (this.vx * ca + this.vz * sa) * keep, nvz = (-this.vx * sa + this.vz * ca) * keep;
+        const lv = this.body.GetLinearVelocity();
+        tmp.v.Set(nvx, lv.GetY(), nvz);
+        bodies.SetLinearVelocity(this.id, tmp.v);
+        this.vx = nvx; this.vz = nvz;
+        // drift angle control (handbrake lets the car rotate freely)
+        if (!input.handbrake) {
+          let target = into > 0.1 ? lerp(t.driftMinAngle, t.maxDriftAngle, clamp((into - 0.1) / 0.9, 0, 1)) : 0; // centred wheel = straighten
+          target *= smoothstep(0.1, 0.6, gas);        // off the gas: straighten up
+          const want = turn * (rate + t.driftAngleGain * (target - Math.abs(vb)));
+          const w = this.body.GetAngularVelocity();
+          const r2 = this.r + (want - this.r) * (1 - Math.exp(-t.driftYawResp * k * dt));
+          tmp.v2.Set(w.GetX(), r2, w.GetZ());
+          bodies.SetAngularVelocity(this.id, tmp.v2);
+          this.r = r2;
+        }
+      }
     }
 
     // bookkeeping for visuals/audio/scoring
